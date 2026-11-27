@@ -1,0 +1,26 @@
+services:
+  signalpipe:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      ELECTRICITYMAPS_TOKEN: ${ELECTRICITYMAPS_TOKEN:-}
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - signalpipe-data:/app/data
+    restart: unless-stopped
+
+  # Optional: scrape signalpipe's own /metrics (and your DCGM exporters).
+  # Start with: docker compose --profile monitoring up
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["monitoring"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  signalpipe-data:

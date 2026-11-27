@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>signalpipe · live workload signals</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --muted: #8b93a7;
+    --ok: #3fb68b; --low: #5b8def; --med: #e0b341; --high: #ec8a3c; --crit: #e5484d;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 24px;
+           border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header .sub { color: var(--muted); }
+  #conn { margin-left: auto; font-size: 12px; color: var(--muted); }
+  #conn.live::before { content: "● "; color: var(--ok); }
+  main { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; padding: 16px 24px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+            padding: 14px 16px; min-width: 0; }
+  h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+       color: var(--muted); font-weight: 600; }
+  .stats { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px;
+           background: none; border: 0; padding: 0; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 12px 16px; }
+  .stat .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .k { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line);
+           white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  tr.row { cursor: pointer; }
+  tr.row:hover, tr.row.sel { background: #1e222b; }
+  .bar { position: relative; height: 8px; width: 90px; background: #232835; border-radius: 4px;
+         display: inline-block; vertical-align: middle; margin-right: 6px; overflow: hidden; }
+  .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
+  .sev { font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; }
+  .NONE { color: var(--muted); } .LOW { color: var(--low); } .MEDIUM { color: var(--med); }
+  .HIGH { color: var(--high); } .CRITICAL { color: var(--crit); }
+  .carbon { display: flex; gap: 10px; flex-wrap: wrap; }
+  .region { flex: 1 1 100px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .region .v { font-size: 18px; font-weight: 600; } .region .k { color: var(--muted); font-size: 12px; }
+  #alerts { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow: auto; }
+  #alerts li { border-left: 3px solid var(--line); padding: 6px 10px; margin-bottom: 8px; }
+  #alerts li .t { font-weight: 600; } #alerts li .m { color: var(--muted); font-size: 12px; }
+  #alerts li.resolved { opacity: .55; }
+  canvas { width: 100%; height: 180px; display: block; }
+  .legend { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .legend b { font-weight: 600; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>signalpipe</h1>
+  <span class="sub">GPU/CPU telemetry × grid carbon intensity · live anomaly signals</span>
+  <span id="conn">connecting…</span>
+</header>
+<main>
+  <div class="stats section">
+    <div class="stat"><div class="v" id="s-events">0</div><div class="k">telemetry events</div></div>
+    <div class="stat"><div class="v" id="s-workloads">0</div><div class="k">workloads tracked</div></div>
+    <div class="stat"><div class="v" id="s-active">0</div><div class="k">active alerts</div></div>
+    <div class="stat"><div class="v" id="s-power">0</div><div class="k">fleet power (kW)</div></div>
+    <div class="stat"><div class="v" id="s-co2">0</div><div class="k">fleet burn rate (kgCO2e/h)</div></div>
+  </div>
+
+  <div style="display:grid; gap:16px; min-width:0">
+    <section>
+      <h2>Workloads, ranked by anomaly score</h2>
+      <table>
+        <thead><tr><th>workload / device</th><th>region</th><th class="num">util %</th>
+          <th class="num">power W</th><th class="num">temp °C</th><th class="num">gCO2e/h</th>
+          <th>score</th><th>top signal</th></tr></thead>
+        <tbody id="wl"></tbody>
+      </table>
+    </section>
+    <section>
+      <h2 id="chart-title">Select a workload to chart its score and power</h2>
+      <canvas id="chart" width="900" height="180"></canvas>
+      <div class="legend"><b style="color:var(--crit)">━</b> score (0-100) &nbsp;
+        <b style="color:var(--low)">━</b> power (scaled to its max)</div>
+    </section>
+  </div>
+
+  <div style="display:grid; gap:16px; align-content:start; min-width:0">
+    <section>
+      <h2>Grid carbon intensity (gCO2e/kWh)</h2>
+      <div class="carbon" id="carbon"></div>
+    </section>
+    <section>
+      <h2>Alerts</h2>
+      <ul id="alerts"></ul>
+    </section>
+  </div>
+</main>
+<script>
+const COLORS = {NONE:"#3fb68b", LOW:"#5b8def", MEDIUM:"#e0b341", HIGH:"#ec8a3c", CRITICAL:"#e5484d"};
+const workloads = new Map();   // key -> latest event
+const history = new Map();     // key -> [{score, power}]
+const alerts = [];
+let events = 0, selected = null, dirty = true;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const key = e => `${e.workload_id}/${e.device}`;
+const fmtTime = ts => new Date(ts * 1000).toLocaleTimeString();
+
+function onEvent(e) {
+  events++;
+  const k = key(e);
+  workloads.set(k, e);
+  const h = history.get(k) || [];
+  h.push({score: e.score, power: e.power_watts});
+  if (h.length > 300) h.shift();
+  history.set(k, h);
+  dirty = true;
+}
+
+function onAlert(a) {
+  const i = alerts.findIndex(x => x.id === a.id);
+  if (i >= 0) alerts.splice(i, 1);
+  alerts.unshift(a);
+  if (alerts.length > 100) alerts.pop();
+  renderAlerts();
+}
+
+function onCarbon(c) {
+  let el = document.querySelector(`[data-region="${CSS.escape(c.region)}"]`);
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "region"; el.dataset.region = c.region;
+    $("carbon").appendChild(el);
+  }
+  el.innerHTML = `<div class="v">${Math.round(c.intensity_g_per_kwh)}</div>
+    <div class="k">${esc(c.region)} · ${esc(c.source)}</div>`;
+}
+
+function renderTable() {
+  const rows = [...workloads.values()].sort((a, b) => b.score - a.score);
+  $("wl").innerHTML = rows.map(e => {
+    const top = (e.signals || []).slice().sort((a, b) => b.strength - a.strength)[0];
+    const k = key(e);
+    return `<tr class="row ${k === selected ? "sel" : ""}" data-k="${esc(k)}">
+      <td>${esc(k)}</td><td>${esc(e.region)}</td>
+      <td class="num">${e.utilization_pct.toFixed(0)}</td>
+      <td class="num">${e.power_watts.toFixed(0)}</td>
+      <td class="num">${e.temperature_c == null ? "–" : e.temperature_c.toFixed(0)}</td>
+      <td class="num">${e.emissions_rate_g_per_h.toFixed(0)}</td>
+      <td><span class="bar"><i style="width:${e.score}%;background:${COLORS[e.severity]}"></i></span>
+          <span class="sev ${e.severity}">${e.score.toFixed(0)}</span></td>
+      <td class="${top ? e.severity : "NONE"}">${top ? esc(top.name) : "–"}</td></tr>`;
+  }).join("");
+  const kw = rows.reduce((s, e) => s + e.power_watts, 0) / 1000;
+  const co2 = rows.reduce((s, e) => s + e.emissions_rate_g_per_h, 0) / 1000;
+  $("s-events").textContent = events.toLocaleString();
+  $("s-workloads").textContent = rows.length;
+  $("s-power").textContent = kw.toFixed(2);
+  $("s-co2").textContent = co2.toFixed(2);
+}
+
+function renderAlerts() {
+  const active = new Set();
+  for (const a of alerts) if (a.status === "firing") active.add(a.id);
+  $("s-active").textContent = active.size;
+  $("alerts").innerHTML = alerts.map(a => `
+    <li class="${a.status}" style="border-left-color:${a.status === "resolved" ? "#3fb68b" : COLORS[a.severity]}">
+      <div class="t"><span class="${a.severity}">${a.status === "resolved" ? "RESOLVED" : esc(a.severity)}</span>
+        · ${esc(a.title)}</div>
+      <div class="m">${esc(a.workload_id)}/${esc(a.device)} · score ${a.score.toFixed(0)} · ${fmtTime(a.ts)}</div>
+      ${(a.signals || []).slice(0, 2).map(s => `<div class="m">• ${esc(s.detail || s.name)}</div>`).join("")}
+    </li>`).join("");
+}
+
+function renderChart() {
+  const c = $("chart"), ctx = c.getContext("2d");
+  const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = 180 * devicePixelRatio;
+  ctx.clearRect(0, 0, w, h);
+  const data = selected && history.get(selected);
+  if (!data || data.length < 2) return;
+  $("chart-title").textContent = `${selected}: last ${data.length} samples`;
+  const maxP = Math.max(...data.map(d => d.power)) || 1;
+  const line = (vals, color) => {
+    ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2 * devicePixelRatio;
+    vals.forEach((v, i) => {
+      const x = i / (vals.length - 1) * w, y = h - v * (h - 8) - 4;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.stroke();
+  };
+  ctx.strokeStyle = "#262b36"; ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach(f => { ctx.beginPath(); ctx.moveTo(0, h * f); ctx.lineTo(w, h * f); ctx.stroke(); });
+  line(data.map(d => d.power / maxP), "#5b8def");
+  line(data.map(d => d.score / 100), "#e5484d");
+}
+
+$("wl").addEventListener("click", ev => {
+  const tr = ev.target.closest("tr[data-k]");
+  if (tr) { selected = tr.dataset.k; dirty = true; }
+});
+
+setInterval(() => { if (dirty) { renderTable(); renderChart(); dirty = false; } }, 500);
+
+async function bootstrap() {
+  const [wl, al, cb] = await Promise.all(
+    ["/api/workloads", "/api/alerts?limit=50", "/api/carbon"].map(u => fetch(u).then(r => r.json())));
+  wl.forEach(onEvent); al.reverse().forEach(onAlert); Object.values(cb).forEach(onCarbon);
+  if (!selected && wl.length) selected = key(wl[0]);
+}
+
+function connect() {
+  const es = new EventSource("/api/stream");
+  es.onopen = () => { $("conn").textContent = "live"; $("conn").className = "live"; };
+  es.onerror = () => { $("conn").textContent = "reconnecting…"; $("conn").className = ""; };
+  es.addEventListener("event", m => {
+    const e = JSON.parse(m.data); onEvent(e); if (!selected) selected = key(e);
+  });
+  es.addEventListener("alert", m => onAlert(JSON.parse(m.data)));
+  es.addEventListener("carbon", m => onCarbon(JSON.parse(m.data)));
+}
+
+bootstrap().catch(console.error).finally(connect);
+</script>
+</body>
+</html>

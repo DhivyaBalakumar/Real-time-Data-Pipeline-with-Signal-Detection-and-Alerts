@@ -1,0 +1,72 @@
+# signalpipe configuration
+# Secrets come from the environment: ${VAR} or ${VAR:-default}.
+#
+# Out of the box this runs fully simulated, so it works on any laptop.
+# Swap in the real sources below (commented) when you have them.
+
+telemetry_sources:
+  - type: simulated
+    interval_s: 5
+    speed: 20          # 1 real second = 20 simulated seconds (incidents show up within ~1 min)
+
+  # Real GPUs: NVIDIA DCGM exporter -> Prometheus
+  # - type: prometheus_dcgm
+  #   url: ${PROMETHEUS_URL:-http://localhost:9090}
+  #   region: GB
+  #   interval_s: 15
+  #   workload_label: pod
+
+  # This machine's CPU (and NVIDIA GPUs if pynvml is installed)
+  # - type: localhost
+  #   region: IN-SO
+  #   interval_s: 5
+
+carbon_sources:
+  - type: simulated
+    interval_s: 300
+    speed: 20
+
+  # Great Britain, free, no key
+  # - type: uk_carbon_intensity
+  #   region: GB
+  #   interval_s: 900
+
+  # Anywhere, needs a token from https://www.electricitymaps.com
+  # - type: electricity_maps
+  #   zone: IN-SO
+  #   token: ${ELECTRICITYMAPS_TOKEN}
+  #   interval_s: 900
+
+join:
+  max_carbon_staleness_s: 3600
+  default_intensity_g_per_kwh: 450
+
+detect:
+  ewma_alpha: 0.1
+  warmup_samples: 20
+  zscore_threshold: 3.0
+  idle_util_pct: 15
+  thermal_limit_c: 85
+  carbon_high_percentile: 0.8
+  carbon_min_power_watts: 150
+
+alerts:
+  min_severity: MEDIUM
+  debounce_events: 3
+  resolve_events: 5
+  cooldown_s: 600
+  sinks:
+    - type: console
+    - type: jsonl
+      path: data/alerts.jsonl
+    - type: slack
+      url: ${SLACK_WEBHOOK_URL:-}   # empty = skipped
+
+storage:
+  path: data/signalpipe.db
+  retention_s: 86400
+
+api:
+  enabled: true
+  host: 0.0.0.0
+  port: 8000
