@@ -42,10 +42,14 @@ async def test_no_false_alarms_on_healthy_workloads(tmp_path):
         p = build(tmp_path / str(seed), seed=seed)
         await p.run()
         firing = [a for a in p.store.recent_alerts(500) if a["status"] == "firing"]
-        # train-llm-7b has no scripted incident; at most advisory carbon alerts
+        # train-llm-7b has no scripted incident: the only alerts allowed are the
+        # advisory carbon-window ones. A weak incidental signal may be listed as
+        # supporting evidence, but never one strong enough to alert on its own.
         for a in firing:
             if a["workload_id"] == "train-llm-7b":
-                assert {s["name"] for s in a["signals"]} <= {"carbon_hotspot"}
+                assert a["title"] == "Running in a high-carbon grid window", a
+                others = [s for s in a["signals"] if s["name"] != "carbon_hotspot"]
+                assert all(s["strength"] < 0.5 for s in others), a
 
 
 async def test_everything_is_persisted_and_metrics_add_up(tmp_path):
